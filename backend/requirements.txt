@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pypdf
+google-genai
+numpy
+python-dotenv
+# dev / tests
+pytest
+httpx
+reportlab

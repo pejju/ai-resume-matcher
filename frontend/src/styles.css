@@ -1,0 +1,60 @@
+:root {
+  --bg: #f6f7fb;
+  --card: #ffffff;
+  --text: #1c2030;
+  --muted: #667085;
+  --border: #e3e6ee;
+  --accent: #3b5bdb;
+  --good: #2f9e44;
+  --ok: #f08c00;
+  --low: #e03131;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+
+.page { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+header h1 { margin: 0 0 4px; }
+.muted { color: var(--muted); margin: 4px 0; }
+.small { font-size: 13px; }
+
+.status { display: inline-block; font-size: 13px; padding: 4px 10px; border-radius: 99px; background: #e6f4ea; color: var(--good); }
+.status.bad { background: #fdecea; color: var(--low); }
+.status.warn { background: #fff4e6; color: var(--ok); }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-top: 20px; display: grid; gap: 16px; }
+
+label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
+input, textarea { font: inherit; font-weight: 400; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+textarea { resize: vertical; }
+
+button { font: inherit; font-weight: 600; padding: 12px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.error { color: var(--low); margin: 0; }
+
+.score-row { display: flex; gap: 20px; align-items: center; }
+.score-row h2 { margin: 0; }
+
+.ring {
+  --color: var(--low);
+  width: 96px; height: 96px; flex: none; border-radius: 50%;
+  display: grid; place-items: center;
+  background: conic-gradient(var(--color) calc(var(--p) * 1%), var(--border) 0);
+}
+.ring.good { --color: var(--good); }
+.ring.ok { --color: var(--ok); }
+.ring span { width: 76px; height: 76px; border-radius: 50%; background: var(--card); display: grid; place-items: center; font-size: 26px; font-weight: 700; }
+
+.skill-group h4, .results h4 { margin: 0 0 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 4px 10px; border-radius: 99px; font-size: 13px; }
+.chip.match { background: #e6f4ea; color: var(--good); }
+.chip.missing { background: #fdecea; color: var(--low); }
+.chip.optional { background: #fff4e6; color: var(--ok); }
+
+ul { margin: 0; padding-left: 20px; }
+li { margin-bottom: 6px; }

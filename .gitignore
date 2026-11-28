@@ -1,0 +1,26 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets: never commit real keys (the example file is safe and is committed)
+.env
+.env.*
+!.env.example
+
+# Local data and logs
+*.db
+*.log
+
+# Node / build
+node_modules/
+dist/
+
+# Editor / OS / tools
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.claude/
