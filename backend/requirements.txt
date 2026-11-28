@@ -5,6 +5,11 @@ pypdf
 google-genai
 numpy
 python-dotenv
+sqlalchemy>=2.0
+psycopg[binary]
+pyjwt
+bcrypt
+email-validator
 # dev / tests
 pytest
 httpx

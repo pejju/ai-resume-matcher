@@ -1,13 +1,20 @@
-import json
 from contextlib import asynccontextmanager
 from typing import List
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from . import config, db, llm, matcher
+from .auth import create_access_token, get_current_user, hash_password, verify_password
+from .db import Job, Match, Resume, User, get_db
 from .pdf_utils import PdfError, extract_text
-from .schemas import JobCreate, JobData, JobOut, MatchOut, MatchRequest, ResumeData, ResumeOut
+from .schemas import (
+    JobCreate, JobData, JobOut, MatchOut, MatchRequest, ResumeData, ResumeOut, Token, UserCreate, UserOut,
+)
 
 
 @asynccontextmanager
@@ -16,7 +23,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI Resume–JD Matcher", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="AI Resume–JD Matcher", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -26,27 +33,26 @@ app.add_middleware(
 )
 
 
-def _resume_out(row) -> ResumeOut:
-    return ResumeOut(
-        id=row["id"],
-        filename=row["filename"],
-        data=ResumeData.model_validate_json(row["data_json"]),
-        parser=row["parser"],
-    )
+# ---------- helpers ----------
+
+def _resume_out(r: Resume) -> ResumeOut:
+    return ResumeOut(id=r.id, filename=r.filename, data=ResumeData(**r.data), parser=r.parser)
 
 
-def _job_out(row) -> JobOut:
-    return JobOut(
-        id=row["id"],
-        title=row["title"],
-        description=row["description"],
-        data=JobData.model_validate_json(row["data_json"]),
-        parser=row["parser"],
-    )
+def _job_out(j: Job) -> JobOut:
+    return JobOut(id=j.id, title=j.title, description=j.description, data=JobData(**j.data), parser=j.parser)
 
 
-def _match_out(row) -> MatchOut:
-    return MatchOut(id=row["id"], resume_id=row["resume_id"], job_id=row["job_id"], **json.loads(row["result_json"]))
+def _match_out(m: Match) -> MatchOut:
+    return MatchOut(id=m.id, resume_id=m.resume_id, job_id=m.job_id, **m.result)
+
+
+def _owned(session: Session, model, row_id: int, user: User, name: str):
+    """Fetch a row that belongs to the user. Other users' rows look like they don't exist (404)."""
+    row = session.get(model, row_id)
+    if row is None or row.owner_id != user.id:
+        raise HTTPException(404, f"{name} not found")
+    return row
 
 
 @app.get("/health")
@@ -54,10 +60,44 @@ def health():
     return {"status": "ok", "gemini_configured": bool(config.GEMINI_API_KEY)}
 
 
+# ---------- auth ----------
+
+@app.post("/auth/register", response_model=UserOut, status_code=201)
+def register(body: UserCreate, session: Session = Depends(get_db)):
+    if len(body.password.encode()) > 72:
+        raise HTTPException(422, "Password is too long")
+    user = User(email=body.email.lower(), password_hash=hash_password(body.password))
+    session.add(user)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "An account with this email already exists")
+    return UserOut(id=user.id, email=user.email)
+
+
+@app.post("/auth/login", response_model=Token)
+def login(form: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_db)):
+    """Standard OAuth2 password form: the email goes in the `username` field."""
+    user = session.scalar(select(User).where(User.email == form.username.lower()))
+    if user is None or not verify_password(form.password, user.password_hash):
+        raise HTTPException(401, "Incorrect email or password", headers={"WWW-Authenticate": "Bearer"})
+    return Token(access_token=create_access_token(user.id))
+
+
+@app.get("/auth/me", response_model=UserOut)
+def me(user: User = Depends(get_current_user)):
+    return UserOut(id=user.id, email=user.email)
+
+
 # ---------- resumes ----------
 
 @app.post("/resumes", response_model=ResumeOut, status_code=201)
-async def upload_resume(file: UploadFile = File(...)):
+async def upload_resume(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
     if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported")
     content = await file.read()
@@ -69,71 +109,65 @@ async def upload_resume(file: UploadFile = File(...)):
         raise HTTPException(422, str(exc))
 
     data, parser = llm.parse_resume(text)
-    resume_id = db.insert(
-        "resumes", filename=file.filename, raw_text=text, data_json=data.model_dump_json(), parser=parser
-    )
-    return ResumeOut(id=resume_id, filename=file.filename, data=data, parser=parser)
+    resume = Resume(owner_id=user.id, filename=file.filename, raw_text=text, data=data.model_dump(), parser=parser)
+    session.add(resume)
+    session.commit()
+    return _resume_out(resume)
 
 
 @app.get("/resumes", response_model=List[ResumeOut])
-def list_resumes():
-    return [_resume_out(r) for r in db.list_all("resumes")]
+def list_resumes(user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    rows = session.scalars(select(Resume).where(Resume.owner_id == user.id).order_by(Resume.id.desc()))
+    return [_resume_out(r) for r in rows]
 
 
 @app.get("/resumes/{resume_id}", response_model=ResumeOut)
-def get_resume(resume_id: int):
-    row = db.get("resumes", resume_id)
-    if row is None:
-        raise HTTPException(404, "Resume not found")
-    return _resume_out(row)
+def get_resume(resume_id: int, user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    return _resume_out(_owned(session, Resume, resume_id, user, "Resume"))
 
 
 @app.delete("/resumes/{resume_id}", status_code=204)
-def delete_resume(resume_id: int):
-    if not db.delete("resumes", resume_id):
-        raise HTTPException(404, "Resume not found")
+def delete_resume(resume_id: int, user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    session.delete(_owned(session, Resume, resume_id, user, "Resume"))
+    session.commit()
 
 
 # ---------- jobs ----------
 
 @app.post("/jobs", response_model=JobOut, status_code=201)
-def create_job(job: JobCreate):
-    data, parser = llm.parse_job(job.description)
-    job_id = db.insert(
-        "jobs", title=job.title, description=job.description, data_json=data.model_dump_json(), parser=parser
-    )
-    return JobOut(id=job_id, title=job.title, description=job.description, data=data, parser=parser)
+def create_job(body: JobCreate, user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    data, parser = llm.parse_job(body.description)
+    job = Job(owner_id=user.id, title=body.title, description=body.description, data=data.model_dump(), parser=parser)
+    session.add(job)
+    session.commit()
+    return _job_out(job)
 
 
 @app.get("/jobs", response_model=List[JobOut])
-def list_jobs():
-    return [_job_out(r) for r in db.list_all("jobs")]
+def list_jobs(user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    rows = session.scalars(select(Job).where(Job.owner_id == user.id).order_by(Job.id.desc()))
+    return [_job_out(j) for j in rows]
 
 
 @app.delete("/jobs/{job_id}", status_code=204)
-def delete_job(job_id: int):
-    if not db.delete("jobs", job_id):
-        raise HTTPException(404, "Job not found")
+def delete_job(job_id: int, user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    session.delete(_owned(session, Job, job_id, user, "Job"))
+    session.commit()
 
 
 # ---------- matching ----------
 
 @app.post("/match", response_model=MatchOut, status_code=201)
-def match(req: MatchRequest):
-    resume_row = db.get("resumes", req.resume_id)
-    job_row = db.get("jobs", req.job_id)
-    if resume_row is None:
-        raise HTTPException(404, "Resume not found")
-    if job_row is None:
-        raise HTTPException(404, "Job not found")
+def match(req: MatchRequest, user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    resume_row = _owned(session, Resume, req.resume_id, user, "Resume")
+    job_row = _owned(session, Job, req.job_id, user, "Job")
+    resume = ResumeData(**resume_row.data)
+    job = JobData(**job_row.data)
 
-    resume = ResumeData.model_validate_json(resume_row["data_json"])
-    job = JobData.model_validate_json(job_row["data_json"])
-
-    skills = matcher.compare_skills(resume, job, resume_row["raw_text"])
-    (resume_vec, job_vec), provider = llm.embed([resume_row["raw_text"], job_row["description"]])
+    skills = matcher.compare_skills(resume, job, resume_row.raw_text)
+    (resume_vec, job_vec), provider = llm.embed([resume_row.raw_text, job_row.description])
     semantic = matcher.semantic_score(matcher.cosine(resume_vec, job_vec), provider)
-    suggestions = llm.suggest(job_row["title"], resume.skills, skills.missing_required, skills.missing_preferred)
+    suggestions = llm.suggest(job_row.title, resume.skills, skills.missing_required, skills.missing_preferred)
 
     result = {
         "score": matcher.final_score(skills.score, semantic),
@@ -145,12 +179,15 @@ def match(req: MatchRequest):
         "suggestions": suggestions,
         "embedding_provider": provider,
     }
-    match_id = db.insert(
-        "matches", resume_id=req.resume_id, job_id=req.job_id, score=result["score"], result_json=db.dumps(result)
-    )
-    return MatchOut(id=match_id, resume_id=req.resume_id, job_id=req.job_id, **result)
+    row = Match(resume_id=resume_row.id, job_id=job_row.id, score=result["score"], result=result)
+    session.add(row)
+    session.commit()
+    return _match_out(row)
 
 
 @app.get("/matches", response_model=List[MatchOut])
-def list_matches():
-    return [_match_out(r) for r in db.list_all("matches")]
+def list_matches(user: User = Depends(get_current_user), session: Session = Depends(get_db)):
+    rows = session.scalars(
+        select(Match).join(Resume).where(Resume.owner_id == user.id).order_by(Match.id.desc())
+    )
+    return [_match_out(m) for m in rows]

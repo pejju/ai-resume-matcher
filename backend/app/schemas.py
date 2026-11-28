@@ -1,6 +1,22 @@
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
+
+
+class UserCreate(BaseModel):
+    email: EmailStr
+    # bcrypt only uses the first 72 bytes of a password, so longer ones are rejected.
+    password: str = Field(min_length=8, max_length=72)
+
+
+class UserOut(BaseModel):
+    id: int
+    email: str
+
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
 
 
 class ResumeData(BaseModel):

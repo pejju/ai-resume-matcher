@@ -7,21 +7,21 @@ def test_health(client):
     assert r.json()["gemini_configured"] is False
 
 
-def test_full_flow(client, resume_pdf):
-    r = client.post("/resumes", files={"file": ("asha.pdf", resume_pdf, "application/pdf")})
+def test_full_flow(client, auth, resume_pdf):
+    r = client.post("/resumes", files={"file": ("asha.pdf", resume_pdf, "application/pdf")}, headers=auth)
     assert r.status_code == 201, r.text
     resume = r.json()
     assert resume["parser"] == "fallback"
     assert resume["data"]["email"] == "asha.rao@example.com"
     assert {"python", "react", "node.js", "express.js", "mongodb"} <= set(resume["data"]["skills"])
 
-    r = client.post("/jobs", json={"title": "AI Full Stack Developer", "description": JD_TEXT})
+    r = client.post("/jobs", json={"title": "AI Full Stack Developer", "description": JD_TEXT}, headers=auth)
     assert r.status_code == 201, r.text
     job = r.json()
     assert "python" in job["data"]["required_skills"]
     assert "docker" in job["data"]["preferred_skills"]
 
-    r = client.post("/match", json={"resume_id": resume["id"], "job_id": job["id"]})
+    r = client.post("/match", json={"resume_id": resume["id"], "job_id": job["id"]}, headers=auth)
     assert r.status_code == 201, r.text
     m = r.json()
     assert 0 <= m["score"] <= 100
@@ -29,29 +29,29 @@ def test_full_flow(client, resume_pdf):
     assert "docker" in m["missing_preferred"]
     assert m["suggestions"]
 
-    assert len(client.get("/matches").json()) == 1
-    assert len(client.get("/resumes").json()) == 1
+    assert len(client.get("/matches", headers=auth).json()) == 1
+    assert len(client.get("/resumes", headers=auth).json()) == 1
 
 
-def test_rejects_non_pdf(client):
-    r = client.post("/resumes", files={"file": ("cv.txt", b"hello", "text/plain")})
+def test_rejects_non_pdf(client, auth):
+    r = client.post("/resumes", files={"file": ("cv.txt", b"hello", "text/plain")}, headers=auth)
     assert r.status_code == 400
 
 
-def test_rejects_unreadable_pdf(client):
-    r = client.post("/resumes", files={"file": ("cv.pdf", b"not really a pdf", "application/pdf")})
+def test_rejects_unreadable_pdf(client, auth):
+    r = client.post("/resumes", files={"file": ("cv.pdf", b"not really a pdf", "application/pdf")}, headers=auth)
     assert r.status_code == 422
 
 
-def test_match_unknown_ids(client):
-    r = client.post("/match", json={"resume_id": 999, "job_id": 999})
+def test_match_unknown_ids(client, auth):
+    r = client.post("/match", json={"resume_id": 999, "job_id": 999}, headers=auth)
     assert r.status_code == 404
 
 
-def test_delete_resume_cascades(client):
+def test_delete_resume_cascades(client, auth):
     pdf = make_pdf(["Someone", "Skills: Python"])
-    rid = client.post("/resumes", files={"file": ("a.pdf", pdf, "application/pdf")}).json()["id"]
-    jid = client.post("/jobs", json={"title": "Dev", "description": JD_TEXT}).json()["id"]
-    client.post("/match", json={"resume_id": rid, "job_id": jid})
-    assert client.delete(f"/resumes/{rid}").status_code == 204
-    assert client.get("/matches").json() == []
+    rid = client.post("/resumes", files={"file": ("a.pdf", pdf, "application/pdf")}, headers=auth).json()["id"]
+    jid = client.post("/jobs", json={"title": "Dev", "description": JD_TEXT}, headers=auth).json()["id"]
+    client.post("/match", json={"resume_id": rid, "job_id": jid}, headers=auth)
+    assert client.delete(f"/resumes/{rid}", headers=auth).status_code == 204
+    assert client.get("/matches", headers=auth).json() == []
