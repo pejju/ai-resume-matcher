@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { createJob, errorMessage, getHealth, runMatch, uploadResume } from "./api";
+import AuthForm from "./AuthForm";
+import {
+  createJob, errorMessage, getHealth, getMe, getToken, runMatch, setToken, setUnauthorizedHandler, uploadResume,
+} from "./api";
 
 function SkillList({ title, skills, kind }) {
   return (
@@ -28,6 +31,8 @@ function ScoreRing({ value }) {
 }
 
 export default function App() {
+  const [user, setUser] = useState(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
   const [health, setHealth] = useState(null);
   const [file, setFile] = useState(null);
   const [title, setTitle] = useState("");
@@ -37,8 +42,28 @@ export default function App() {
   const [resume, setResume] = useState(null);
   const [result, setResult] = useState(null);
 
+  function loadUser() {
+    if (!getToken()) {
+      setCheckingAuth(false);
+      return;
+    }
+    getMe()
+      .then(setUser)
+      .catch(() => setUser(null))
+      .finally(() => setCheckingAuth(false));
+  }
+
+  function logout() {
+    setToken(null);
+    setUser(null);
+    setResult(null);
+    setResume(null);
+  }
+
   useEffect(() => {
     getHealth().then(setHealth).catch(() => setHealth({ status: "down" }));
+    setUnauthorizedHandler(() => setUser(null)); // token expired mid-session
+    loadUser();
   }, []);
 
   const canSubmit = file && title.trim() && description.trim().length >= 20 && !loading;
@@ -62,7 +87,15 @@ export default function App() {
   return (
     <div className="page">
       <header>
-        <h1>AI Resume–JD Matcher</h1>
+        <div className="topbar">
+          <h1>AI Resume–JD Matcher</h1>
+          {user && (
+            <div className="user">
+              <span className="muted small">{user.email}</span>
+              <button type="button" className="secondary" onClick={logout}>Log out</button>
+            </div>
+          )}
+        </div>
         <p className="muted">Upload a resume and paste a job description to see how well they match.</p>
         {health && (
           <p className={`status ${health.status !== "ok" ? "bad" : health.gemini_configured ? "" : "warn"}`}>
@@ -75,6 +108,10 @@ export default function App() {
         )}
       </header>
 
+      {checkingAuth ? null : !user ? (
+        <AuthForm onLoggedIn={loadUser} />
+      ) : (
+      <>
       <form className="card" onSubmit={handleSubmit}>
         <label>
           Resume (PDF, max 5 MB)
@@ -127,6 +164,8 @@ export default function App() {
             </ul>
           </div>
         </section>
+      )}
+      </>
       )}
     </div>
   );
